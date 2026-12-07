@@ -24,10 +24,12 @@ BUSY = re.compile(r"esc to (?:interrupt|cancel)|…\s*\((?:\d+[hms]\s*)+·", re.
 STARTUP_TIMEOUT = 90
 POLL_INTERVAL = 3
 TRUST_PROMPT = re.compile(r"\btrust\b", re.IGNORECASE)
-RESULT_NAME = {"review": "review", "task": "report"}
+RESULT_NAME = {"review": "review", "task": "report", "goal": "report"}
+TASK_STATUS = re.compile(r"^STATUS:\s*(DONE|PARTIAL|BLOCKED)\s*$")
 RESULT_LINE = {
     "review": re.compile(r"^VERDICT:\s*(APPROVE|REVISE|BLOCKED)\s*$"),
-    "task": re.compile(r"^STATUS:\s*(DONE|PARTIAL|BLOCKED)\s*$"),
+    "task": TASK_STATUS,
+    "goal": TASK_STATUS,
 }
 
 REVIEW_PROTOCOL = """
@@ -107,7 +109,7 @@ Rules:
 - Work only inside the scope the brief gives you. The requester is working in the same
   worktree at the same time, so touching files outside your scope loses their work.
   If the task needs changes outside the scope, stop and report instead of widening it.
-- Do not commit, push, stash, revert, or switch branches.
+- {repo_rule}
 - Verify with the commands the brief names, and report their real output. Never report
   a check you did not run.
 - When something blocks you, such as a missing decision, credential, or broken
@@ -143,7 +145,22 @@ TASK_FOLLOWUP = """
 This round is feedback on your previous report ({previous}). Fix what it asks for and
 leave the rest alone; do not redo work it accepted."""
 
-PROTOCOLS = {"review": (REVIEW_PROTOCOL, REVIEW_FOLLOWUP), "task": (TASK_PROTOCOL, TASK_FOLLOWUP)}
+GOAL_RULES = """Read and follow the AGENTS.md instructions that apply to the target paths,
+  including any agent design principles they reference.
+- Keep the implementation as simple as the goal allows. For a nontrivial design,
+  try removing the extra layer or step and rerun the same acceptance case.
+  Keep it only if the simpler version loses required behavior.
+- Perform repository or external actions only when the original brief authorizes them."""
+
+GOAL_FOLLOWUP = """
+Re-read the original scope and acceptance criteria in {original}.
+Address the feedback above and verify the complete delivery."""
+
+PROTOCOLS = {
+    "review": (REVIEW_PROTOCOL, REVIEW_FOLLOWUP),
+    "task": (TASK_PROTOCOL, TASK_FOLLOWUP),
+    "goal": (TASK_PROTOCOL, GOAL_FOLLOWUP),
+}
 
 
 def fail(message: str, code: int = 2) -> NoReturn:
@@ -244,15 +261,19 @@ def start_agent(pane: str, agent: str) -> None:
         fail(f"{agent} in pane {pane} shows a trust prompt. Answer it there, then rerun send with --pane {pane}.")
 
 
-def submit(pane: str, text: str, out: Path) -> None:
+def submit(pane: str, text: str, out: Path, *, slash_command: bool = False) -> None:
     if pane_info(pane)["in_mode"] == "1":  # type: ignore[index]
         tmux("send-keys", "-t", pane, "-X", "cancel")
     if BUSY.search(capture(pane)):
         fail(f"pane {pane} is busy; wait for it to finish or pass another --pane")
 
-    buffer = f"agent-review-{os.getpid()}"
-    tmux("load-buffer", "-b", buffer, "-", stdin=text)
-    tmux("paste-buffer", "-p", "-d", "-b", buffer, "-t", pane)
+    if slash_command:
+        # Submit a single literal command line. A bracketed paste can be treated as ordinary chat.
+        tmux("send-keys", "-t", pane, "-l", text)
+    else:
+        buffer = f"agent-review-{os.getpid()}"
+        tmux("load-buffer", "-b", buffer, "-", stdin=text)
+        tmux("paste-buffer", "-p", "-d", "-b", buffer, "-t", pane)
     for _ in range(2):
         # An Enter that arrives with the end of a bracketed paste is swallowed by interactive TUIs.
         time.sleep(1)
@@ -358,6 +379,8 @@ def cmd_send(args: argparse.Namespace) -> int:
     root = project_root()
     session = args.session or datetime.now().strftime("%Y%m%d-%H%M%S")
     directory = root / WORK_DIR / session
+    if Path(session).name != session or session in {".", ".."} or not str(directory).isprintable():
+        fail("use a single printable session name and worktree path")
     state = load_state(directory)
 
     mode = args.mode or state.get("mode", "review")
@@ -381,34 +404,79 @@ def cmd_send(args: argparse.Namespace) -> int:
         caller = caller_agent()
         if not caller:
             fail("cannot identify the calling agent; pass --agent codex, claude, or agy")
-        agent = "claude" if caller == "codex" else "codex"
+        agent = "codex"
+        if caller == "codex":
+            agent = "agy" if mode == "goal" else "claude"
+    if mode == "goal" and agent not in {"codex", "agy"}:
+        fail("native goal sessions require a Codex or AGY peer")
     if state and agent != state["agent"]:
         fail(f"session {session} already uses {state['agent']}")
 
+    if mode == "goal":
+        if state:
+            if (pane and pane != state["pane"]) or not pane_info(state["pane"]):
+                fail("goal follow-ups require the original peer pane")
+            pane = state["pane"]
+        elif not pane:
+            # An idle marked pane may still own another session's goal.
+            args.new_pane = True
     pane = pane or choose_pane(args, state, agent, root, caller_pane)  # type: ignore[arg-type]
-    running = pane_agent(pane_info(pane)["command"])  # type: ignore[index]
+    info = pane_info(pane)
+    if not info or pane == caller_pane:
+        fail("the selected peer must be a live pane distinct from the requester")
+    command = info["command"]
+    running = pane_agent(command)
     if running and running != agent:
         fail(f"pane {pane} runs {running}, not {agent}")
-    tmux("set-option", "-p", "-t", pane, PANE_MARK, agent)
-    if pane_info(pane)["command"] in SHELLS:  # type: ignore[index]
+    if mode == "goal":
+        if (state and running != agent) or (not running and command not in SHELLS):
+            fail(f"expected {agent} in pane {pane}, found {command}")
+        if BUSY.search(capture(pane)):
+            fail(f"pane {pane} is busy; inspect it before sending a goal")
+    mark = f"goal-{agent}" if mode == "goal" else agent
+    tmux("set-option", "-p", "-t", pane, PANE_MARK, mark)
+    if command in SHELLS:
         start_agent(pane, agent)
 
     round_number = state.get("round", 0) + 1
     protocol, follow = PROTOCOLS[mode]
     out = directory / f"round-{round_number}.{RESULT_NAME[mode]}.md"
     request = directory / f"round-{round_number}.request.md"
-    followup = follow.format(previous=directory / f"round-{round_number - 1}.{RESULT_NAME[mode]}.md") if round_number > 1 else ""
+    followup = ""
+    if round_number > 1:
+        previous = directory / f"round-{round_number - 1}.{RESULT_NAME[mode]}.md"
+        followup = follow.format(original=directory / "round-1.request.md", previous=previous)
+
+    if mode == "goal":
+        original = (directory / "round-1.request.md").read_text() if state else body
+        objective = original.strip().splitlines()[0].strip()
+        if not objective.isprintable():
+            fail("the goal's first line must be printable text")
 
     directory.mkdir(parents=True, exist_ok=True)
     exclude_review_dir(root)
-    request.write_text(body.rstrip() + protocol.format(session=session, round=round_number, followup=followup, out=out))
-    out.unlink(missing_ok=True)
+    repo_rule = (GOAL_RULES
+                 if mode == "goal" else "Do not commit, push, stash, revert, or switch branches.")
+    try:
+        request_file = request.open("x")
+    except FileExistsError:
+        fail(f"round already exists: {request}; inspect the session before retrying")
+    with request_file as handle:
+        handle.write(body.rstrip() + protocol.format(
+            session=session, round=round_number, followup=followup, out=out, repo_rule=repo_rule,
+        ))
 
-    (directory / "state.json").write_text(
+    state_file = directory / "state.json.tmp"
+    state_file.write_text(
         json.dumps({"agent": agent, "mode": mode, "pane": pane, "round": round_number}, indent=2) + "\n"
     )
+    state_file.replace(directory / "state.json")
     kind = "Adversarial review request" if mode == "review" else "Task request"
-    submit(pane, f"{kind}: read {request} and follow the protocol at the end of it.", out)
+    message = f"{kind}: read {request} and follow the protocol at the end of it."
+    if mode == "goal":
+        message = (f"/goal {objective} Follow {request} and deliver the verified report. "
+                   "If blocked, deliver a BLOCKED report with the missing prerequisite.")
+    submit(pane, message, out, slash_command=mode == "goal")
 
     print(f"session: {session}\nagent: {agent}\nmode: {mode}\npane: {pane}\nround: {round_number}")
     print(f"request: {request}\nresult: {out}")
@@ -424,7 +492,8 @@ def cmd_wait(args: argparse.Namespace) -> int:
     mode = state.get("mode", "review")
     out = directory / f"round-{args.round or state['round']}.{RESULT_NAME[mode]}.md"
 
-    deadline = time.monotonic() + args.timeout
+    timeout = args.timeout if args.timeout is not None else (600 if mode == "goal" else 540)
+    deadline = time.monotonic() + timeout
     idle_since: float | None = None
     previous = ""
     while not out.exists():
@@ -442,7 +511,7 @@ def cmd_wait(args: argparse.Namespace) -> int:
             return 4
         previous = screen
         if time.monotonic() > deadline:
-            print(f"timeout: {out} is not written yet and {state['agent']} is still working. Run wait again.")
+            print(f"timeout: {out} is not written yet at this checkpoint. Inspect progress before waiting again.")
             return 3
         time.sleep(POLL_INTERVAL)
 
@@ -471,11 +540,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    send = sub.add_parser("send", help="Send a review brief or a task brief to a Codex/Claude/Antigravity CLI pane.")
-    send.add_argument("--mode", choices=sorted(PROTOCOLS), help="review (default): the peer critiques and edits nothing. task: the peer does the work.")
-    send.add_argument("--agent", choices=sorted(LAUNCH_ENV), help="Peer agent. Codex calls Claude; Claude and agy call Codex by default.")
+    send = sub.add_parser("send", help="Dispatch a peer review, task or native goal.")
+    send.add_argument("--mode", choices=sorted(PROTOCOLS), help="review (default): the peer critiques and edits nothing. task: the peer does the work. goal: dispatch a native Codex or AGY goal.")
+    send.add_argument("--agent", choices=sorted(LAUNCH_ENV), help="Override the peer. Codex chooses AGY for goals, Claude for ordinary tasks and reviews.")
     send.add_argument("--session", help="Session slug; reuse it for later rounds. Defaults to a timestamp.")
-    send.add_argument("--message-file", required=True, help="Markdown review brief, or - for stdin.")
+    send.add_argument("--message-file", required=True, help="Markdown brief, or - for stdin.")
     send.add_argument("--pane", help='Peer pane as any tmux target ("%%12", ".3", "{right-of}"); marked for later reuse.')
     send.add_argument("--new-pane", action="store_true", help="Open a new pane instead of reusing an idle peer pane.")
     send.add_argument("--target", help="Requester pane whose window is searched or split. Defaults to $TMUX_PANE.")
@@ -485,7 +554,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     wait = sub.add_parser("wait", help="Wait for a round's result file and print it.")
     wait.add_argument("--session", help="Defaults to the most recently sent session.")
     wait.add_argument("--round", type=int, help="Defaults to the latest round.")
-    wait.add_argument("--timeout", type=float, default=540, help="Exit 3 after this many seconds.")
+    wait.add_argument("--timeout", type=float, help="Checkpoint after this many seconds (goal: 600, otherwise: 540).")
     wait.add_argument("--idle", type=float, default=30, help="Exit 4 when the pane is idle this long without a result file.")
     wait.set_defaults(func=cmd_wait)
 

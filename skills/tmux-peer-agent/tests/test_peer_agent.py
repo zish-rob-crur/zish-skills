@@ -1,5 +1,7 @@
 """Routing and terminal-state regressions for supported peer agents."""
 import importlib.util
+import io
+import tempfile
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -50,6 +52,65 @@ class AgentSupportTests(unittest.TestCase):
             peer.start_agent("%2", "agy")
             tmux.assert_any_call("send-keys", "-t", "%2", "-l", "agy --model example")
             tmux.assert_any_call("send-keys", "-t", "%2", "Enter")
+
+    def test_goal_round_trip_for_both_requesters(self):
+        for caller, worker in [("codex", "agy"), ("agy", "codex")]:
+            with self.subTest(caller=caller), tempfile.TemporaryDirectory() as scratch:
+                root = Path(scratch)
+                args = peer.parse_args(["send", "--mode", "goal", "--session", "check",
+                                        "--message-file", "-", "--target", "%1"])
+                info = {"command": worker, "in_mode": "0"}
+                with patch.object(peer, "project_root", return_value=root), patch.object(
+                    peer, "caller_agent", return_value=caller
+                ), patch.object(peer, "resolve_pane", return_value="%1"), patch.object(
+                    peer, "pane_info", return_value=info
+                ), patch.object(peer, "split_largest_pane", return_value="%2") as split, patch.object(
+                    peer, "tmux"
+                ), patch.object(peer, "submit") as submit, patch.object(
+                    peer, "capture", return_value=""
+                ), patch("sys.stdout", new_callable=io.StringIO):
+                    objective = "Produce a receipt that passes the byte comparison."
+                    for n, brief in enumerate([f"\n{objective}\nWork in this directory.", "Correct the last line"], 1):
+                        with patch("sys.stdin", io.StringIO(brief)):
+                            self.assertEqual(peer.cmd_send(args), 0)
+                        directory = root / ".peer-agent/check"
+                        state = peer.load_state(directory)
+                        self.assertEqual((state["agent"], state["pane"], state["round"]), (worker, "%2", n))
+                        pane, command, report = submit.call_args.args
+                        self.assertEqual(pane, "%2")
+                        self.assertTrue(command.startswith(f"/goal {objective} "))
+                        self.assertEqual(len(command.splitlines()), 1)
+                        self.assertTrue(submit.call_args.kwargs["slash_command"])
+                        request = directory / f"round-{n}.request.md"
+                        self.assertIn(str(request), command)
+                        self.assertIn(brief, request.read_text())
+                        if n == 2:
+                            self.assertIn(str(directory / "round-1.request.md"), request.read_text())
+                        report.write_text("STATUS: DONE\n")
+                        self.assertEqual(peer.cmd_wait(peer.parse_args(["wait", "--session", "check"])), 0)
+                    split.assert_called_once()
+
+    def test_goal_pane_is_reserved_during_quiet_checkpoints(self):
+        panes = "%2\tgoal-agy\tagy\t/tmp"
+        with patch.object(peer, "tmux", return_value=panes):
+            self.assertEqual(peer.find_idle_pane("agy", Path("/tmp"), "%1"), (None, []))
+
+    def test_rejected_goal_followup_preserves_round(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            directory = root / ".peer-agent/check"
+            directory.mkdir(parents=True)
+            state = '{"mode":"goal","agent":"agy","round":1,"pane":"%2"}'
+            (directory / "state.json").write_text(state)
+            args = peer.parse_args(["send", "--session", "check", "--target", "%1", "--message-file", "-"])
+            with patch.object(peer, "project_root", return_value=root), patch.object(
+                peer, "resolve_pane", return_value="%1"
+            ), patch.object(peer, "pane_info", return_value={"command": "agy"}), patch.object(
+                peer, "capture", return_value="esc to cancel"
+            ), patch("sys.stdin", io.StringIO("feedback")), self.assertRaises(SystemExit):
+                peer.cmd_send(args)
+            self.assertEqual((directory / "state.json").read_text(), state)
+            self.assertFalse((directory / "round-2.request.md").exists())
 
     def test_cli_accepts_agy(self):
         args = peer.parse_args(["send", "--agent", "agy", "--message-file", "-"])
