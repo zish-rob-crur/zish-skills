@@ -21,16 +21,15 @@ All cases below are synthetic calibration scenarios. Apply the workflow to fresh
 - **Tiger / Rabbit Hole:** External webhooks in `src/tools/notify.ts` cannot be rolled back once sent—if a bad rule fires twice, post-hoc audit spots it after customer impact. Ignore harmless paper tigers such as 50ms async log lag. Ask if webhook allowlists cover this risk for v1.
 - **Outcome:** User confirms allowlists guard webhooks and locks `T1` (`Decided`, User). Prune `T2` (`Pruned — post-hoc audit removes approver routing and timeout queue`), sync `docs/thinking/2026-11-17-approval-flow.md`, and open `T3` with a 3-line text **breadboard**: `Runner Config -> Enable audit flag -> Audit Log Page shows tool + caller`.
 
-## 3. Compare Options With Shared Criteria and Transparent Agent Leaning
+## 3. Crash the Naive Baseline First, Then Compare Options With Transparent Leaning
 
 **Scenario:** On `T3` (export delivery), `src/exports/api.ts::createExport` cancels work when the HTTP connection drops (`tests/exports/disconnect.test.ts`), and the user asks what options exist while prioritizing reliability over fewer client requests.
 
-**Response:** Compare distinct directions against the user's priority (`survives disconnect`) and simplicity preference (`single client path in v1`):
+**Response:** Expose why the zero-new-plumbing baseline fails first (*Productive Failure*), then assemble options around that critical invariant (`job lifecycle must outlive the HTTP socket`):
 
-| Direction | Survives Disconnect | Single Client Path | Key Cost or Unknown |
-| --- | --- | --- | --- |
-| Persist job + unified status polling | Yes (detached from request) | Yes (one polling flow) | Client adds polling loop |
-| Sync wait + fallback status check | Yes (via fallback) | No (two client code paths) | Extra client branching |
+- **Naive baseline failure:** Keeping synchronous HTTP streaming alone (`createExport` as-is) aborts the database cursor whenever mobile clients background the tab—violating `survives disconnect`. Any viable design must decouple job execution from the request socket.
+- **Persist job + unified status polling.** The job survives a disconnect. The client uses one delivery path and polls for completion.
+- **Sync wait + fallback status check.** To survive a disconnect, the job must also keep running after the request ends. The client handles both a direct response and a fallback status check.
 
 - **Agent leaning:** Given your preference for reliability over request count and a single v1 retrieval path, unified polling fits better and avoids maintaining two client read paths. Whether `src/workers/jobs.ts` recovers jobs across worker restarts remains unverified.
 - **Record cleanly:** When the user accepts polling, log `Decided` under User with the stated rationale and accepted client polling cost, plus a separate open check on worker restart recovery. Never fold unaccepted caveats into user rationale.
@@ -46,3 +45,13 @@ All cases below are synthetic calibration scenarios. Apply the workflow to fresh
 **Scenario:** The user asks to structure and think through a product outline when no workspace or repo is attached.
 
 **Response:** Create the portable thinking document locally (or in chat if read-only), mark `Evidence Scope: No repo access — code facts unverified`, track concrete codebase checks under `Open Verifications`, and continue the topic-by-topic loop without inventing file paths or symbol contracts.
+
+## 6. Run a `3m · 6m · 1y` Premortem Before Locking One-Way Agent Architecture
+
+**Scenario:** Across `T1–T3`, the user is about to lock an attachment-analysis design that pre-builds derived vector/SQLite bundles on upload and routes queries through a 4-step planner subagent.
+
+**Response:** Before closing, treat failure as an established fact, ask for the user's gut concern first, and scan `3m · 6m · 1y`:
+
+- **3m (Adoption & dirty reality):** Upload-time pre-indexing blocks large spreadsheets for 20+ seconds before the user asks a question, and scanned PDFs without a text layer fail ingestion silently (`Verify`: test raw on-demand reads on a 15-file benchmark first).
+- **6m (Coupling & phase-2 lock-in):** Persisting `derived_bundle_v1` rows in core attachment tables forces schema migrations whenever parser versions change.
+- **1y (10x model shift / Bitter Lesson):** If multimodal context and tool speed improve 5–10x, the isolated read-only file sandbox and benchmark suite remain **durable assets**, whereas the upload-time pre-chunker and 4-step planner subagent become **obsolete scaffolding**. Keep raw files as the sole source of truth, skip upload-time derived tables in v1, and record a `Sunset trigger` on any temporary page-slicing helper (`delete once native multimodal page inspection meets <3s p95`).

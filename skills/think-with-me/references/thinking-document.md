@@ -13,7 +13,7 @@ Status: Active · Created: YYYY-MM-DD · Updated: YYYY-MM-DD · Progress: Decide
 ## Problem & Boundary
 
 - **Friction & Outcome:** Who hits what friction, when it happens, and what changes when solved.
-- **Constraints, Appetite & Non-Goals:** Time/complexity budget (*appetite*), fixed limits, explicit v1 exclusions, and reversibility for key calls.
+- **Constraints, Appetite & Non-Goals:** Coding-agent budget (*verification, review bandwidth & maintenance promises, not typing hours*), `estimate ÷ 30` split (*real external blockers vs. missing checks to build first vs. cut process habits*), explicit v1 exclusions, reversibility, and keep metric + default **kill date** for any `build-to-learn` bet.
 - **Evidence Scope:** Inspected repo files/symbols, commit or doc dates, or `No repo access — code facts unverified`.
 
 ## Topic Map
@@ -36,20 +36,27 @@ Lead with the root Eigenquestion (`T1`); scale down to 1–2 rows for small reve
 - **User thinking:** Pending user input *(preserve user-authored edits across syncs)*.
 
 <!-- Add only when stress-testing or comparing options -->
-- **Stress-test (Tiger / Rabbit Hole):** Single lethal pre-mortem scenario or hidden rabbit hole that could flip the choice (omit harmless paper tigers).
+- **Naive baseline failure & critical invariant:** Where the zero-new-plumbing / intuitive approach breaks against live constraints, and the exact invariant any viable option must satisfy.
+- **Stress-test (Tiger / Rabbit Hole):** Single lethal scenario or hidden rabbit hole in live code/flow that could flip the choice (omit harmless paper tigers).
 - **Option comparison** *(keep criteria tied to user priorities and repo limits; note when options combine)*:
 
-| Direction | <Priority 1> | <Constraint 2> | Key Cost or Unknown |
-| --- | --- | --- | --- |
-| <Option A> | <Observed or labeled inference> | <Same> | <Tradeoff or open check> |
-| <Option B> | <Same> | <Same> | <Tradeoff or open check> |
+  - **<Option A>.** <Effect on the user's priority>. <Cost, scaffolding weight, or open question>.
+  - **<Option B>.** <Effect on the same priority>. <Cost, scaffolding weight, or open question>.
 
 - **Agent leaning:** *Shown after objective tradeoffs when helpful — label clearly as Agent judgment and cite the driving priority or constraint.*
 
 <!-- Add once decided, needs verification, or deferred -->
 - **Decision:** <Status> · Owner: <User | Agent (delegated)> · Scope: <What is settled>
 - **Rationale & accepted tradeoffs:** Only reasons and costs the user accepted; write `Pending` if unstated. Mark extra agent-spotted risks as `Agent note (unconfirmed)`.
-- **Assumptions to verify & reopen trigger:** Specific runtime checks needed and what new evidence reverses this call.
+- **Assumptions to verify, reopen & sunset triggers:** Specific runtime checks needed, what new evidence reverses this call, and what capability threshold lets you delete any model-compensating scaffolding.
+
+## Multi-Horizon Premortem (One-Way Doors Only)
+
+Assume the shipped plan failed; record only concrete failure mechanics and resulting guardrails (omit for small reversible calls):
+
+- **3m (Adoption, dirty reality & contract collision):** <User friction, legacy data edge, cross-role contract gap, or current-model limit -> guardrail or Verify item>.
+- **6m (Coupling & phase-2 lock-in):** <Interim state/schema/tool layer that could block iteration -> simplification or boundary rule>.
+- **1y (10x model shift / Bitter Lesson):** <Durable assets that compound vs. thin model-compensating scaffolding + explicit sunset trigger>.
 
 ## Decision Log & Revisions
 
